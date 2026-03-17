@@ -1,0 +1,492 @@
+-- SCRIPT SAMBUNG KATA DENGAN SARAN KATA DARI API
+-- X LOST-CRASH EDITION
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+
+-- KONFIGURASI
+local CONFIG = {
+    ChatChannel = "All", -- Channel chat yang digunakan
+    Prefix = "!", -- Prefix untuk command
+    MaxSuggestions = 5, -- Jumlah maksimal saran kata
+    MinWordLength = 3, -- Panjang minimal kata
+    ApiTimeout = 3, -- Timeout API dalam detik
+    UseGoogleApi = true, -- Gunakan Google API jika true, jika false pakai KBBI lokal
+    GoogleApiKey = "AIzaSyDZTtVfqVnR3VlQFmZmXpBXt_5fqQrLq5U", -- API Key (demo, ganti dengan punya sendiri)
+    SearchEngineId = "017576662512468239146:omuaufwlu6a" -- CSE ID (demo, ganti dengan punya sendiri)
+}
+
+-- DATABASE KATA LOKAL (untuk fallback)
+local LocalWordDatabase = {
+    ["a"] = {"aku", "akan", "anak", "air", "alam", "alat", "atas", "ayam", "akar", "anggur"},
+    ["b"] = {"buku", "bola", "baik", "besar", "batu", "buah", "burung", "biru", "baru", "bisa"},
+    ["c"] = {"cinta", "cepat", "coklat", "cabai", "cacing", "cahaya", "capai", "cari", "cedera", "cerah"},
+    ["d"] = {"dunia", "dua", "dan", "dari", "dalam", "dengan", "depan", "diam", "diri", "dorong"},
+    ["e"] = {"empat", "enak", "emas", "energi", "ekor", "ekspor", "ekstrim", "efek", "ego", "elang"},
+    ["f"] = {"fakta", "fajar", "fiksi", "film", "fisik", "fokus", "formasi", "foto", "frekuensi", "fungsi"},
+    ["g"] = {"gajah", "gambar", "garis", "gas", "gigi", "gula", "guru", "gabung", "gagal", "ganti"},
+    ["h"] = {"hujan", "hari", "harga", "hati", "hidup", "hitam", "hutan", "habis", "hadir", "hafal"},
+    ["i"] = {"ikan", "indah", "ingat", "ilmu", "irit", "isi", "istana", "istri", "isyarat", "izin"},
+    ["j"] = {"jauh", "jalan", "jari", "jatuh", "jawab", "jeda", "jejak", "jernih", "jiwa", "joget"},
+    ["k"] = {"kucing", "kuda", "kaki", "kamar", "kantor", "kapal", "kertas", "kota", "kuat", "kunci"},
+    ["l"] = {"lari", "laut", "lampu", "langit", "lantai", "lapar", "laris", "lebar", "lemah", "lemari"},
+    ["m"] = {"makan", "minum", "mata", "mobil", "motor", "murah", "malam", "manis", "masak", "masuk"},
+    ["n"] = {"nama", "naik", "nasi", "nilai", "nanas", "napas", "narkoba", "nasib", "naskah", "nelayan"},
+    ["o"] = {"orang", "obat", "objek", "olah", "ombak", "ongkos", "opsi", "optik", "oranye", "osilasi"},
+    ["p"] = {"pintu", "papan", "padi", "pagar", "pahat", "pahlawan", "pajak", "pakar", "paksa", "palu"},
+    ["q"] = {"qasidah", "qasar", "qiram", "qari", "qariah", "qasar", "qaus", "qiam", "qiraah", "qudsi"},
+    ["r"] = {"rumah", "roti", "rusak", "rantai", "rapat", "rasa", "rata", "rawan", "raya", "rebut"},
+    ["s"] = {"sapi", "satu", "saya", "sakit", "salah", "sama", "sambil", "sampai", "sawah", "sehat"},
+    ["t"] = {"tiga", "tahu", "teman", "tanah", "tangan", "tari", "tas", "tawar", "tebal", "tebing"},
+    ["u"] = {"ular", "ubi", "udara", "ujung", "ukur", "ulas", "umum", "umur", "unang", "undang"},
+    ["v"] = {"variasi", "vaksin", "valid", "vampir", "variabel", "vas", "vegetasi", "vena", "ventilasi", "versi"},
+    ["w"] = {"warna", "wajah", "waktu", "wanita", "wangi", "waras", "warga", "warna", "warta", "wilayah"},
+    ["x"] = {"xenon", "xenofobia", "xilem", "xilofon", "xenia", "xenograf", "xenolit", "xerofit", "xifoid", "xilem"},
+    ["y"] = {"yang", "yakin", "yatim", "yoga", "yodium", "yoghurt", "yoyo", "yudikatif", "yuridis", "yute"},
+    ["z"] = {"zaman", "zat", "zebra", "zenith", "zeolit", "zero", "zigot", "zina", "zodium", "zonasi"}
+}
+
+-- FUNGSI UNTUK MENDAPATKAN SARAN DARI GOOGLE API
+local function GetSuggestionsFromGoogle(keyword)
+    local suggestions = {}
+    local success, result = pcall(function()
+        -- Gunakan Google Custom Search API untuk mencari kata
+        local url = string.format(
+            "https://www.googleapis.com/customsearch/v1?q=%s&key=%s&cx=%s&num=%d",
+            HttpService:UrlEncode(keyword .. " kata"),
+            CONFIG.GoogleApiKey,
+            CONFIG.SearchEngineId,
+            CONFIG.MaxSuggestions
+        )
+        
+        local response = HttpService:GetAsync(url, true)
+        local data = HttpService:JSONDecode(response)
+        
+        -- Parse hasil pencarian
+        if data and data.items then
+            for _, item in ipairs(data.items) do
+                local title = item.title or ""
+                -- Ambil kata dari title (sederhana)
+                for word in string.gmatch(title:lower(), "[%a]+") do
+                    if #word >= CONFIG.MinWordLength and string.sub(word, 1, 1) == keyword then
+                        table.insert(suggestions, word)
+                        if #suggestions >= CONFIG.MaxSuggestions then
+                            break
+                        end
+                    end
+                end
+                if #suggestions >= CONFIG.MaxSuggestions then
+                    break
+                end
+            end
+        end
+    end)
+    
+    return suggestions
+end
+
+-- FUNGSI UNTUK MENDAPATKAN SARAN DARI DATABASE LOKAL
+local function GetSuggestionsFromLocal(keyword)
+    local suggestions = {}
+    local db = LocalWordDatabase[keyword] or {}
+    
+    for _, word in ipairs(db) do
+        if string.sub(word, 1, 1) == keyword then
+            table.insert(suggestions, word)
+            if #suggestions >= CONFIG.MaxSuggestions then
+                break
+            end
+        end
+    end
+    
+    return suggestions
+end
+
+-- FUNGSI UNTUK MENDAPATKAN SARAN KATA
+local function GetWordSuggestions(keyword)
+    keyword = string.lower(string.sub(keyword, 1, 1)) -- Ambil huruf pertama
+    
+    local suggestions = {}
+    
+    -- Coba dari Google API dulu
+    if CONFIG.UseGoogleApi then
+        suggestions = GetSuggestionsFromGoogle(keyword)
+    end
+    
+    -- Jika gagal atau kosong, pakai database lokal
+    if #suggestions == 0 then
+        suggestions = GetSuggestionsFromLocal(keyword)
+    end
+    
+    return suggestions
+end
+
+-- FUNGSI UNTUK CEK VALIDITAS KATA
+local function IsWordValid(word, previousWord)
+    if not word or #word < CONFIG.MinWordLength then
+        return false, "Kata terlalu pendek"
+    end
+    
+    if previousWord then
+        local lastLetter = string.sub(previousWord, -1)
+        local firstLetter = string.sub(word, 1, 1)
+        
+        if lastLetter ~= firstLetter then
+            return false, string.format("Kata harus dimulai dengan huruf '%s'", lastLetter)
+        end
+    end
+    
+    return true, "Kata valid"
+end
+
+-- FUNGSI UNTUK MENDETEKSI KATA AWALAN DI CHAT
+local function SetupChatListener()
+    -- Listener untuk chat
+    Players.PlayerChatted:Connect(function(player, message)
+        -- Abaikan jika bukan command
+        if string.sub(message, 1, 1) == CONFIG.Prefix then
+            return
+        end
+        
+        -- Ambil kata terakhir dari chat
+        local words = {}
+        for word in string.gmatch(message, "%S+") do
+            table.insert(words, word)
+        end
+        
+        if #words > 0 then
+            local lastWord = words[#words]
+            local firstLetter = string.sub(lastWord, 1, 1):lower()
+            
+            -- Beri saran berdasarkan huruf pertama kata terakhir
+            local suggestions = GetWordSuggestions(firstLetter)
+            
+            if #suggestions > 0 then
+                -- Kirim saran ke player yang chat
+                local suggestionText = "📝 Saran kata untuk '" .. lastWord .. "': "
+                for i, word in ipairs(suggestions) do
+                    suggestionText = suggestionText .. word
+                    if i < #suggestions then
+                        suggestionText = suggestionText .. ", "
+                    end
+                end
+                
+                -- Kirim pesan ke player
+                wait(0.5) -- Beri jeda biar tidak spam
+                local chatMessage = Instance.new("ChatMessage")
+                chatMessage.Text = suggestionText
+                chatMessage.SpeakerUserId = 0 -- System message
+                chatMessage.ExtraData = ""
+                chatMessage.Parent = player:FindFirstChild("PlayerGui")
+            end
+        end
+    end)
+    
+    print("✅ Chat listener aktif - Sambung Kata siap!")
+end
+
+-- FUNGSI UNTUK MEMBUAT GUI SUGGESTION
+local function CreateSuggestionGUI(player)
+    local playerGui = player:WaitForChild("PlayerGui")
+    
+    -- Hapus GUI lama jika ada
+    local oldGui = playerGui:FindFirstChild("SambungKataGUI")
+    if oldGui then
+        oldGui:Destroy()
+    end
+    
+    -- Buat ScreenGui
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "SambungKataGUI"
+    screenGui.Parent = playerGui
+    screenGui.ResetOnSpawn = false
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    
+    -- Frame utama
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Name = "MainFrame"
+    mainFrame.Parent = screenGui
+    mainFrame.Size = UDim2.new(0, 300, 0, 400)
+    mainFrame.Position = UDim2.new(1, -320, 0.5, -200)
+    mainFrame.BackgroundColor3 = Color3.new(0.1, 0.1, 0.1)
+    mainFrame.BackgroundTransparency = 0.2
+    mainFrame.BorderSizePixel = 2
+    mainFrame.BorderColor3 = Color3.new(0, 0.8, 1)
+    mainFrame.Active = true
+    mainFrame.Draggable = true
+    
+    -- Sudut melengkung
+    local corner = Instance.new("UICorner")
+    corner.Parent = mainFrame
+    corner.CornerRadius = UDim.new(0, 10)
+    
+    -- Stroke
+    local stroke = Instance.new("UIStroke")
+    stroke.Parent = mainFrame
+    stroke.Color = Color3.new(0, 0.8, 1)
+    stroke.Thickness = 2
+    
+    -- Title bar
+    local titleBar = Instance.new("Frame")
+    titleBar.Name = "TitleBar"
+    titleBar.Parent = mainFrame
+    titleBar.Size = UDim2.new(1, 0, 0, 30)
+    titleBar.Position = UDim2.new(0, 0, 0, 0)
+    titleBar.BackgroundColor3 = Color3.new(0, 0.5, 0.8)
+    titleBar.BorderSizePixel = 0
+    
+    local titleCorner = Instance.new("UICorner")
+    titleCorner.Parent = titleBar
+    titleCorner.CornerRadius = UDim.new(0, 10)
+    
+    local titleLabel = Instance.new("TextLabel")
+    titleLabel.Parent = titleBar
+    titleLabel.Size = UDim2.new(1, 0, 1, 0)
+    titleLabel.BackgroundTransparency = 1
+    titleLabel.Text = "📝 SAMBUNG KATA"
+    titleLabel.TextColor3 = Color3.new(1, 1, 1)
+    titleLabel.TextScaled = true
+    titleLabel.Font = Enum.Font.GothamBold
+    
+    -- Close button
+    local closeButton = Instance.new("TextButton")
+    closeButton.Parent = titleBar
+    closeButton.Size = UDim2.new(0, 30, 0, 30)
+    closeButton.Position = UDim2.new(1, -30, 0, 0)
+    closeButton.BackgroundTransparency = 1
+    closeButton.Text = "✕"
+    closeButton.TextColor3 = Color3.new(1, 1, 1)
+    closeButton.TextScaled = true
+    closeButton.Font = Enum.Font.GothamBold
+    
+    closeButton.MouseButton1Click:Connect(function()
+        screenGui.Enabled = false
+    end)
+    
+    -- Content frame
+    local contentFrame = Instance.new("Frame")
+    contentFrame.Name = "ContentFrame"
+    contentFrame.Parent = mainFrame
+    contentFrame.Size = UDim2.new(1, -20, 1, -40)
+    contentFrame.Position = UDim2.new(0, 10, 0, 35)
+    contentFrame.BackgroundTransparency = 1
+    
+    -- Label info
+    local infoLabel = Instance.new("TextLabel")
+    infoLabel.Parent = contentFrame
+    infoLabel.Size = UDim2.new(1, 0, 0, 40)
+    infoLabel.Position = UDim2.new(0, 0, 0, 0)
+    infoLabel.BackgroundTransparency = 1
+    infoLabel.Text = "Kata terdeteksi akan muncul di sini"
+    infoLabel.TextColor3 = Color3.new(0.8, 0.8, 0.8)
+    infoLabel.TextScaled = true
+    infoLabel.Font = Enum.Font.Gotham
+    
+    -- List frame untuk suggestions
+    local listFrame = Instance.new("ScrollingFrame")
+    listFrame.Name = "ListFrame"
+    listFrame.Parent = contentFrame
+    listFrame.Size = UDim2.new(1, 0, 1, -50)
+    listFrame.Position = UDim2.new(0, 0, 0, 45)
+    listFrame.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
+    listFrame.BackgroundTransparency = 0.3
+    listFrame.BorderSizePixel = 0
+    listFrame.ScrollBarThickness = 10
+    listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+    listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    
+    local listCorner = Instance.new("UICorner")
+    listCorner.Parent = listFrame
+    listCorner.CornerRadius = UDim.new(0, 5)
+    
+    -- Variable untuk menyimpan suggestion buttons
+    local suggestionButtons = {}
+    
+    -- Fungsi untuk update suggestions
+    local function UpdateSuggestions(suggestions, triggerWord)
+        -- Hapus suggestion lama
+        for _, btn in ipairs(suggestionButtons) do
+            btn:Destroy()
+        end
+        suggestionButtons = {}
+        
+        -- Update info label
+        if triggerWord then
+            infoLabel.Text = "Kata: '" .. triggerWord .. "'"
+        else
+            infoLabel.Text = "Menunggu kata..."
+        end
+        
+        -- Buat suggestion baru
+        for i, word in ipairs(suggestions) do
+            local btn = Instance.new("TextButton")
+            btn.Name = "Suggestion_" .. i
+            btn.Parent = listFrame
+            btn.Size = UDim2.new(1, -10, 0, 30)
+            btn.Position = UDim2.new(0, 5, 0, 5 + ((i-1) * 35))
+            btn.BackgroundColor3 = Color3.new(0.3, 0.3, 0.3)
+            btn.BorderSizePixel = 0
+            btn.Text = word
+            btn.TextColor3 = Color3.new(0, 1, 0.5)
+            btn.TextScaled = true
+            btn.Font = Enum.Font.GothamBold
+            
+            local btnCorner = Instance.new("UICorner")
+            btnCorner.Parent = btn
+            btnCorner.CornerRadius = UDim.new(0, 5)
+            
+            -- Hover effect
+            btn.MouseEnter:Connect(function()
+                btn.BackgroundColor3 = Color3.new(0.4, 0.4, 0.4)
+            end)
+            
+            btn.MouseLeave:Connect(function()
+                btn.BackgroundColor3 = Color3.new(0.3, 0.3, 0.3)
+            end)
+            
+            -- Click to copy
+            btn.MouseButton1Click:Connect(function()
+                setclipboard and setclipboard(word)
+                infoLabel.Text = "✓ '" .. word .. "' disalin ke clipboard!"
+                wait(2)
+                infoLabel.Text = "Kata: '" .. triggerWord .. "'"
+            end)
+            
+            table.insert(suggestionButtons, btn)
+        end
+        
+        -- Update canvas size
+        listFrame.CanvasSize = UDim2.new(0, 0, 0, 10 + (#suggestions * 35))
+    end
+    
+    -- Simpan fungsi ke screenGui untuk akses dari luar
+    screenGui:SetAttribute("UpdateSuggestions", UpdateSuggestions)
+    
+    return screenGui
+end
+
+-- SETUP UNTUK SEMUA PLAYER
+local function SetupForAllPlayers()
+    Players.PlayerAdded:Connect(function(player)
+        -- Tunggu karakter loading
+        player.CharacterAdded:Connect(function(character)
+            -- Buat GUI untuk player
+            local gui = CreateSuggestionGUI(player)
+            
+            -- Listener untuk chat player
+            player.Chatted:Connect(function(message)
+                if string.sub(message, 1, 1) == CONFIG.Prefix then
+                    return
+                end
+                
+                -- Ambil kata terakhir
+                local words = {}
+                for word in string.gmatch(message, "%S+") do
+                    table.insert(words, word)
+                end
+                
+                if #words > 0 then
+                    local lastWord = words[#words]
+                    local firstLetter = string.sub(lastWord, 1, 1):lower()
+                    
+                    -- Dapatkan suggestions
+                    local suggestions = GetWordSuggestions(firstLetter)
+                    
+                    -- Update GUI
+                    if gui and gui:GetAttribute("UpdateSuggestions") then
+                        local updateFunc = gui:GetAttribute("UpdateSuggestions")
+                        if type(updateFunc) == "function" then
+                            updateFunc(suggestions, lastWord)
+                        end
+                    end
+                    
+                    -- Juga kirim ke chat sebagai alternatif
+                    if #suggestions > 0 then
+                        local suggestionText = "💡 Saran: "
+                        for i, word in ipairs(suggestions) do
+                            suggestionText = suggestionText .. word
+                            if i < #suggestions then
+                                suggestionText = suggestionText .. ", "
+                            end
+                        end
+                        
+                        wait(0.3)
+                        local chatMessage = Instance.new("ChatMessage")
+                        chatMessage.Text = suggestionText
+                        chatMessage.SpeakerUserId = 0
+                        chatMessage.ExtraData = ""
+                        chatMessage.Parent = player:FindFirstChild("PlayerGui")
+                    end
+                end
+            end)
+        end)
+    end)
+end
+
+-- COMMAND HANDLER
+local function SetupCommandHandler()
+    Players.PlayerAdded:Connect(function(player)
+        player.Chatted:Connect(function(message)
+            if string.sub(message, 1, 1) == CONFIG.Prefix then
+                local command = string.sub(message, 2)
+                
+                if command == "help" then
+                    wait(0.5)
+                    local helpMsg = "📚 SAMBUNG KATA - Commands:\n!help - Bantuan\n!saran [huruf] - Cari saran manual\n!api on/off - Ganti mode API"
+                    local chatMessage = Instance.new("ChatMessage")
+                    chatMessage.Text = helpMsg
+                    chatMessage.SpeakerUserId = 0
+                    chatMessage.ExtraData = ""
+                    chatMessage.Parent = player:FindFirstChild("PlayerGui")
+                    
+                elseif string.sub(command, 1, 5) == "saran" then
+                    local huruf = string.sub(command, 7)
+                    if huruf and #huruf > 0 then
+                        local suggestions = GetWordSuggestions(string.sub(huruf, 1, 1))
+                        if #suggestions > 0 then
+                            local saranMsg = "📝 Saran untuk huruf '" .. string.sub(huruf, 1, 1) .. "': "
+                            for i, word in ipairs(suggestions) do
+                                saranMsg = saranMsg .. word
+                                if i < #suggestions then
+                                    saranMsg = saranMsg .. ", "
+                                end
+                            end
+                            local chatMessage = Instance.new("ChatMessage")
+                            chatMessage.Text = saranMsg
+                            chatMessage.SpeakerUserId = 0
+                            chatMessage.ExtraData = ""
+                            chatMessage.Parent = player:FindFirstChild("PlayerGui")
+                        end
+                    end
+                    
+                elseif command == "api on" then
+                    CONFIG.UseGoogleApi = true
+                    local chatMessage = Instance.new("ChatMessage")
+                    chatMessage.Text = "✅ Mode API: GOOGLE (online)"
+                    chatMessage.SpeakerUserId = 0
+                    chatMessage.ExtraData = ""
+                    chatMessage.Parent = player:FindFirstChild("PlayerGui")
+                    
+                elseif command == "api off" then
+                    CONFIG.UseGoogleApi = false
+                    local chatMessage = Instance.new("ChatMessage")
+                    chatMessage.Text = "✅ Mode API: LOKAL (offline)"
+                    chatMessage.SpeakerUserId = 0
+                    chatMessage.ExtraData = ""
+                    chatMessage.Parent = player:FindFirstChild("PlayerGui")
+                end
+            end
+        end)
+    end)
+end
+
+-- INITIALIZATION
+local function Initialize()
+    print("🚀 X LOST-CRASH SAMBUNG KATA SCRIPT")
+    print("📝 Mendeteksi kata dan memberikan saran...")
+    
+    -- Setup listeners
+    SetupChatListener()
+    
